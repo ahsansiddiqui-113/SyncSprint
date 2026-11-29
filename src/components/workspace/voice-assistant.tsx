@@ -428,16 +428,24 @@ export function VoiceAssistant({ org }: { org: { id: string; slug: string } }) {
       if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyV") {
         e.preventDefault();
         if (open && phase === "listening") rec.current?.stop();
-        else onOpen();
+        // Through the event, so the support chat (same corner) closes too.
+        else window.dispatchEvent(new Event(OPEN_VOICE));
       }
     };
+    // Opening the support chat closes this panel (they share the bottom-right corner).
+    const onSupport = () => {
+      stopAll();
+      setOpen(false);
+    };
     window.addEventListener(OPEN_VOICE, onOpen);
+    window.addEventListener("syncsprint:open-support", onSupport);
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener(OPEN_VOICE, onOpen);
+      window.removeEventListener("syncsprint:open-support", onSupport);
       window.removeEventListener("keydown", onKey);
     };
-  }, [listen, open, phase]);
+  }, [listen, open, phase, stopAll]);
 
   useEffect(() => {
     if (!open) return;
@@ -470,14 +478,14 @@ export function VoiceAssistant({ org }: { org: { id: string; slug: string } }) {
           onClick={() => window.dispatchEvent(new Event(OPEN_VOICE))}
           title="Voice commands (Alt+V)"
           aria-label="Voice commands"
-          className="fixed bottom-5 right-5 z-40 flex h-14 w-14 cursor-pointer items-center justify-center rounded-full bg-primary text-white shadow-glow transition-transform hover:scale-105 md:hidden"
+          className="fixed bottom-24 right-5 z-40 flex h-14 w-14 cursor-pointer items-center justify-center rounded-full bg-primary text-white shadow-glow transition-transform hover:scale-105 md:hidden"
         >
           <Mic className="h-6 w-6" />
         </button>
       )}
 
       {open && (
-        <div className="fixed inset-x-0 bottom-0 z-50 flex justify-center p-4 sm:bottom-5 sm:right-5 sm:left-auto sm:justify-end" role="dialog" aria-label="Voice commands">
+        <div className="fixed inset-x-0 bottom-0 z-50 flex justify-center p-4 sm:bottom-20 sm:right-5 sm:left-auto sm:justify-end" role="dialog" aria-label="Voice commands">
           <div className="w-full max-w-md animate-fade-up rounded-2xl border border-border bg-white shadow-lift">
             <div className="flex items-center gap-2 border-b border-border px-4 py-3">
               <Sparkles className="h-4 w-4 text-primary" />

@@ -10,6 +10,7 @@ import { guestProjects } from "@/server/services/guests";
 import { Sidebar } from "@/components/workspace/sidebar";
 import { CommandPalette } from "@/components/workspace/command-palette";
 import { VoiceAssistant } from "@/components/workspace/voice-assistant";
+import { SupportChat } from "@/components/workspace/support-chat";
 import { Suspense } from "react";
 
 export default async function WorkspaceLayout({
@@ -74,6 +75,7 @@ export default async function WorkspaceLayout({
             <VoiceAssistant org={{ id: org.id, slug: org.slug }} />
           </Suspense>
         )}
+        {!guest && <SupportChat organizationId={org.id} firstName={user.name.split(" ")[0] ?? ""} />}
       </div>
     </div>
   );

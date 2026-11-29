@@ -18,6 +18,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           theme="light"
           richColors
           position="bottom-right"
+          offset={{ bottom: 92, right: 20 }}
+          mobileOffset={{ bottom: 152 }}
           toastOptions={{
             classNames: {
               toast: "!rounded-xl !shadow-lift !text-[15px]",
