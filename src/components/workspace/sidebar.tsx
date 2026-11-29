@@ -4,13 +4,14 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useTransition } from "react";
 import { toast } from "sonner";
-import { Activity, Briefcase, Building2, ChevronsUpDown, CircleHelp, CreditCard, FileText, Goal, Home, Inbox, Link2, Lock, LogOut, Plug, Plus, Search, Settings, ShieldCheck, Users, UsersRound } from "lucide-react";
+import { Activity, Briefcase, Building2, ChevronsUpDown, CircleHelp, CreditCard, FileText, Goal, Home, Inbox, Link2, Lock, LogOut, Mic, Plug, Plus, Search, Settings, ShieldCheck, Users, UsersRound } from "lucide-react";
 import type { OrgRole } from "@/db/schema";
 import { authClient } from "@/lib/auth-client";
 import { cn } from "@/lib/utils";
 import { isAdminRole } from "@/lib/rbac-shared";
 import { switchDemoRoleAction } from "@/actions/demo.actions";
 import { OPEN_PALETTE } from "./command-palette";
+import { OPEN_VOICE } from "./voice-assistant";
 import { Avatar } from "@/components/ui/avatar";
 import { RoleBadge } from "@/components/ui/badge";
 import { Logo } from "@/components/ui/card";
@@ -93,13 +94,21 @@ export function Sidebar({
 
       <TimerPill org={org} />
 
-      <div className={cn("px-3 pt-3", guest && "hidden")}>
+      <div className={cn("flex gap-2 px-3 pt-3", guest && "hidden")}>
         <button
           onClick={() => window.dispatchEvent(new Event(OPEN_PALETTE))}
-          className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-border bg-white px-3 py-1.5 text-[14px] text-subtle transition-colors hover:border-border-strong hover:text-foreground"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg border border-border bg-white px-3 py-1.5 text-[14px] text-subtle transition-colors hover:border-border-strong hover:text-foreground"
         >
           <Search className="h-4 w-4" /> <span className="flex-1 text-left">Search…</span>
           <kbd className="rounded border border-border px-1 text-[11px]">Ctrl K</kbd>
+        </button>
+        <button
+          onClick={() => window.dispatchEvent(new Event(OPEN_VOICE))}
+          title="Voice commands (Alt+V)"
+          aria-label="Voice commands"
+          className="flex w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-white text-primary transition-colors hover:border-primary/50 hover:bg-primary-soft"
+        >
+          <Mic className="h-4 w-4" />
         </button>
       </div>
 
