@@ -138,3 +138,54 @@ describe("voice: getting around", () => {
     expect(p("sing me a song")).toEqual({ kind: "unknown" });
   });
 });
+
+describe("voice: questions", () => {
+  it("about me and dates", () => {
+    expect(p("what's assigned to me")).toEqual({ kind: "question", topic: "mine", projectKey: null });
+    expect(p("what should I work on next")).toMatchObject({ kind: "question", topic: "mine" });
+    expect(p("what's due today")).toEqual({ kind: "question", topic: "due", range: "today", mine: false, projectKey: null });
+    expect(p("what do I have due this week")).toMatchObject({ kind: "question", topic: "due", range: "week", mine: true });
+    expect(p("anything overdue in marketing launch")).toEqual({ kind: "question", topic: "overdue", mine: false, projectKey: "MKT" });
+  });
+  it("about statuses, tasks, people and sprints", () => {
+    expect(p("what's in review")).toEqual({ kind: "question", topic: "in_status", status: "Review", projectKey: null });
+    expect(p("how many tasks are still in progress")).toMatchObject({ kind: "question", topic: "in_status", status: "In progress" });
+    expect(p("what's the status of ENG-12")).toEqual({ kind: "question", topic: "task", ref: "ENG-12" });
+    expect(p("who is working on ENG-9")).toEqual({ kind: "question", topic: "task", ref: "ENG-9" });
+    expect(p("who's overloaded this week")).toEqual({ kind: "question", topic: "workload" });
+    expect(p("how's the sprint going")).toEqual({ kind: "question", topic: "sprint", projectKey: null });
+    expect(p("any new notifications")).toEqual({ kind: "question", topic: "inbox" });
+    expect(p("how long has my timer been running")).toEqual({ kind: "question", topic: "timer" });
+    expect(p("give me a summary of engineering")).toEqual({ kind: "question", topic: "summary", projectKey: "ENG" });
+  });
+});
+
+describe("voice: more task actions", () => {
+  it("logs time with durations and days", () => {
+    expect(p("log 2 hours on ENG-12")).toEqual({ kind: "log_time", ref: "ENG-12", minutes: 120, date: TODAY });
+    expect(p("I spent an hour and a half on ENG-12 yesterday")).toEqual({ kind: "log_time", ref: "ENG-12", minutes: 90, date: "2026-12-01" });
+    expect(p("track 45 minutes on this task")).toEqual({ kind: "log_time", ref: "ENG-7", minutes: 45, date: TODAY });
+  });
+  it("tags, checklists, subtasks and watching", () => {
+    expect(p("tag ENG-12 as backend")).toEqual({ kind: "tag", ref: "ENG-12", tag: "backend", on: true });
+    expect(p("add the security tag to ENG-12")).toEqual({ kind: "tag", ref: "ENG-12", tag: "security", on: true });
+    expect(p("remove the backend tag from ENG-12")).toEqual({ kind: "tag", ref: "ENG-12", tag: "backend", on: false });
+    expect(p("add a checklist item to ENG-12: update the docs")).toEqual({ kind: "checklist", ref: "ENG-12", text: "Update the docs" });
+    expect(p("add a subtask to ENG-12 called write tests")).toEqual({ kind: "subtask", ref: "ENG-12", title: "Write tests" });
+    expect(p("watch ENG-12")).toEqual({ kind: "watch", ref: "ENG-12", on: true });
+    expect(p("stop watching ENG-12")).toEqual({ kind: "watch", ref: "ENG-12", on: false });
+  });
+  it("points, estimates and sprints", () => {
+    expect(p("set ENG-12 to 5 points")).toEqual({ kind: "update_task", ref: "ENG-12", points: 5 });
+    expect(p("estimate ENG-12 at 2 days")).toEqual({ kind: "update_task", ref: "ENG-12", estimate: 16 });
+    expect(p("add ENG-12 to the current sprint")).toEqual({ kind: "update_task", ref: "ENG-12", sprint: "current" });
+    expect(p("take ENG-12 out of the sprint")).toEqual({ kind: "update_task", ref: "ENG-12", sprint: "backlog" });
+  });
+  it("workspace-wide actions", () => {
+    expect(p("mark all notifications as read")).toEqual({ kind: "read_all" });
+    expect(p("start the next sprint in engineering")).toEqual({ kind: "sprint_action", action: "start", projectKey: "ENG" });
+    expect(p("complete the current sprint")).toEqual({ kind: "sprint_action", action: "complete", projectKey: null });
+    expect(p("I'm off next friday")).toEqual({ kind: "time_off", start: "2026-12-11", end: "2026-12-11" });
+    expect(p("book time off from monday to wednesday")).toEqual({ kind: "time_off", start: "2026-12-07", end: "2026-12-09" });
+  });
+});

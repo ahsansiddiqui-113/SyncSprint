@@ -7,9 +7,12 @@ import { toast } from "sonner";
 import { Check, Keyboard, Loader2, Mic, MicOff, Send, Sparkles, Volume2, VolumeX, X } from "lucide-react";
 import { planVoiceAction } from "@/actions/voice.actions";
 import { addCommentAction, createTaskAction, moveTaskAction, updateTaskAction } from "@/actions/task.actions";
-import { createDocAction, createGoalAction, startTimerAction, stopTimerAction } from "@/actions/collab.actions";
+import { addTimeEntryAction, createDocAction, createGoalAction, markNotificationsReadAction, startTimerAction, stopTimerAction } from "@/actions/collab.actions";
 import { createInviteAction, createOrganizationAction, createProjectAction } from "@/actions/workspace.actions";
-import { createSprintAction } from "@/actions/sprint.actions";
+import { completeSprintAction, createSprintAction, startSprintAction } from "@/actions/sprint.actions";
+import { addChecklistItemAction, createTagAction, setTaskTagAction } from "@/actions/breakdown.actions";
+import { setWatchingAction } from "@/actions/customize.actions";
+import { addTimeOffAction } from "@/actions/capacity.actions";
 import type { VoicePlan, VoiceStep } from "@/server/services/voice";
 import { VOICE_EXAMPLES } from "@/lib/voice/parse";
 import { cn } from "@/lib/utils";
@@ -70,7 +73,7 @@ export function VoiceAssistant({ org }: { org: { id: string; slug: string } }) {
   const [typed, setTyped] = useState("");
   const [typing, setTyping] = useState(false);
   const [plan, setPlan] = useState<Plan | null>(null);
-  const [message, setMessage] = useState<{ text: string; examples?: string[]; links?: { label: string; href: string }[] } | null>(null);
+  const [message, setMessage] = useState<{ text: string; details?: string[]; examples?: string[]; links?: { label: string; href: string | null }[] } | null>(null);
   const [speakOn, setSpeakOn] = useState(true);
   const [supported, setSupported] = useState(true);
   // The browser supports speech but the microphone permission was refused.
@@ -140,6 +143,54 @@ export function VoiceAssistant({ org }: { org: { id: string; slug: string } }) {
               break;
             case "search":
             case "help":
+            case "answer":
+              break;
+            case "tag": {
+              let tagId = step.tagId;
+              if (!tagId) {
+                const c = await createTagAction(step.organizationId, step.tagName, step.color);
+                if (!c.ok) return fail(c.message);
+                tagId = c.tag.id;
+              }
+              const r = await setTaskTagAction(step.organizationId, step.taskId, tagId, step.on);
+              if (!r.ok) return fail(r.message);
+              break;
+            }
+            case "checklist": {
+              const r = await addChecklistItemAction(step.organizationId, step.taskId, step.text);
+              if (!r.ok) return fail(r.message);
+              break;
+            }
+            case "watch": {
+              const r = await setWatchingAction(step.organizationId, step.taskId, step.on);
+              if (!r.ok) return fail(r.message);
+              break;
+            }
+            case "logTime": {
+              const r = await addTimeEntryAction(step.organizationId, step.input);
+              if (!r.ok) return fail(r.message);
+              break;
+            }
+            case "readAll": {
+              const r = await markNotificationsReadAction(step.organizationId, []);
+              if (!r.ok) return fail(r.message);
+              break;
+            }
+            case "startSprint": {
+              const r = await startSprintAction(step.organizationId, step.sprintId);
+              if (!r.ok) return fail(r.message);
+              break;
+            }
+            case "completeSprint": {
+              const r = await completeSprintAction(step.organizationId, step.sprintId, "backlog");
+              if (!r.ok) return fail(r.message);
+              break;
+            }
+            case "timeOff": {
+              const r = await addTimeOffAction(step.organizationId, step.input);
+              if (!r.ok) return fail(r.message);
+              break;
+            }
               break;
             case "createTask": {
               const r = await createTaskAction(step.input, localToday());
@@ -218,12 +269,19 @@ export function VoiceAssistant({ org }: { org: { id: string; slug: string } }) {
         return fail("Something went wrong. Please try again.");
       }
       router.refresh();
-      const onlyLook = p.steps.every((s) => s.op === "navigate" || s.op === "search" || s.op === "help");
+      const onlyLook = p.steps.every((s) => s.op === "navigate" || s.op === "search" || s.op === "help" || s.op === "answer");
       if (onlyLook) {
         const search = p.steps.find((s) => s.op === "search");
         const help = p.steps.find((s) => s.op === "help");
         setPhase("done");
-        setMessage({ text: p.summary, links: search && search.op === "search" ? search.results : undefined, examples: help && help.op === "help" ? help.examples : undefined });
+        const ans = p.steps.find((s) => s.op === "answer");
+        setMessage({
+          text: p.summary,
+          // Answers without their own detail lines (sprint progress, "nothing is overdue"…) show what was said.
+          details: p.details.length ? p.details : ans && ans.op === "answer" && ans.items.length <= 1 ? [p.speak] : undefined,
+          links: search && search.op === "search" ? search.results : ans && ans.op === "answer" ? ans.items : undefined,
+          examples: help && help.op === "help" ? help.examples : undefined,
+        });
         say(p.speak);
         if (p.steps.some((s) => s.op === "navigate")) setTimeout(close, 900);
         return;
@@ -485,11 +543,20 @@ export function VoiceAssistant({ org }: { org: { id: string; slug: string } }) {
               {message && (
                 <div className={cn("rounded-xl p-3 text-[14px]", phase === "error" ? "border border-amber-200 bg-amber-50 text-amber-900" : "border border-border bg-surface-2/60")}>
                   <div className="font-medium">{message.text}</div>
+                  {message.details && (
+                    <ul className="mt-1.5 space-y-0.5 text-[13.5px] text-muted">
+                      {message.details.map((d) => <li key={d}>{d}</li>)}
+                    </ul>
+                  )}
                   {message.links && message.links.length > 0 && (
-                    <ul className="mt-2 space-y-1">
-                      {message.links.map((l) => (
-                        <li key={l.href + l.label}>
-                          <Link href={l.href} onClick={close} className="text-[13.5px] font-medium text-primary hover:underline">{l.label}</Link>
+                    <ul className="mt-2 max-h-56 space-y-1 overflow-y-auto">
+                      {message.links.map((l, i) => (
+                        <li key={`${i}-${l.label}`}>
+                          {l.href ? (
+                            <Link href={l.href} onClick={close} className="text-[13.5px] font-medium text-primary hover:underline">{l.label}</Link>
+                          ) : (
+                            <span className="text-[13.5px] text-muted">{l.label}</span>
+                          )}
                         </li>
                       ))}
                     </ul>

@@ -99,3 +99,71 @@ describe("voice plans: everything else", () => {
     expect(pickColumn(cols, "review")?.id).toBe("c");
   });
 });
+
+describe("voice plans: answering questions from live data", () => {
+  it("my tasks, overdue and due today, never asking to confirm", async () => {
+    const { createTask } = await import("@/server/services/tasks");
+    const today = new Date().toISOString().slice(0, 10);
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    await createTask(db, T.member.id, { organizationId: T.org.id, columnId: T.columns[1]!.id, title: "Late invoice export", assigneeId: T.member.id, dueDate: yesterday });
+    await createTask(db, T.member.id, { organizationId: T.org.id, columnId: T.columns[0]!.id, title: "Ship today", assigneeId: T.member.id, dueDate: today });
+
+    const mine = ok(await planVoiceCommand(db, T.member.id, T.org.id, "what's assigned to me", { today }));
+    expect(mine.needsConfirm).toBe(false);
+    expect(mine.steps[0]).toMatchObject({ op: "answer" });
+    const labels = (mine.steps[0] as { items: { label: string }[] }).items.map((i) => i.label).join(" | ");
+    expect(labels).toContain("Late invoice export");
+    expect(labels).toContain("Ship today");
+
+    const overdue = ok(await planVoiceCommand(db, T.member.id, T.org.id, "what's overdue", { today }));
+    expect(overdue.speak).toMatch(/overdue/);
+    expect((overdue.steps[0] as { items: { label: string }[] }).items.some((i) => i.label.includes("Late invoice export"))).toBe(true);
+
+    const due = ok(await planVoiceCommand(db, T.member.id, T.org.id, "what's due today", { today }));
+    expect((due.steps[0] as { items: { label: string }[] }).items.map((i) => i.label).join()).toContain("Ship today");
+  });
+  it("what's in a status, a task's status, inbox, timer, summary", async () => {
+    const inStatus = ok(await planVoiceCommand(db, T.member.id, T.org.id, "what's in progress", { projectKey: "ENG" }));
+    expect(inStatus.summary).toMatch(/in Voice Project/);
+    const info = ok(await planVoiceCommand(db, T.member.id, T.org.id, `what's the status of ENG-${T.task.taskNumber}`));
+    expect(info.details[0]).toMatch(/^Status: /);
+    expect(info.speak).toContain(`ENG-${T.task.taskNumber}`);
+    expect(ok(await planVoiceCommand(db, T.viewer.id, T.org.id, "any new notifications")).summary).toBe("You're all caught up");
+    expect(ok(await planVoiceCommand(db, T.member.id, T.org.id, "how long has my timer been running")).summary).toBe("No timer running");
+    const sum = ok(await planVoiceCommand(db, T.member.id, T.org.id, "give me a summary"));
+    expect(sum.details.join(" | ")).toMatch(/open task.*overdue.*due today.*assigned to you/);
+  });
+  it("workload and sprint answers work with no sprint running", async () => {
+    expect(ok(await planVoiceCommand(db, T.member.id, T.org.id, "who's overloaded this week")).steps[0]).toMatchObject({ op: "answer" });
+    expect(ok(await planVoiceCommand(db, T.member.id, T.org.id, "how's the sprint going", { projectKey: "ENG" })).summary).toBe("No sprint running in Voice Project");
+  });
+  it("only shows this workspace's data", async () => {
+    const other = ok(await planVoiceCommand(db, Other.member.id, Other.org.id, "what's assigned to me"));
+    const labels = (other.steps[0] as { items: { label: string }[] }).items.map((i) => i.label).join();
+    expect(labels).not.toContain("Late invoice export");
+  });
+});
+
+describe("voice plans: more actions", () => {
+  it("tags (creating new ones), checklists, subtasks, points and time", async () => {
+    const ref = `ENG-${T.task.taskNumber}`;
+    const tag = ok(await planVoiceCommand(db, T.member.id, T.org.id, `tag ${ref} as backend`));
+    expect(tag.steps[0]).toMatchObject({ op: "tag", taskId: T.task.id, tagId: null, tagName: "backend", on: true });
+    expect(tag.details).toContain("New tag: it will be created");
+    expect(ok(await planVoiceCommand(db, T.member.id, T.org.id, `add a checklist item to ${ref}: update docs`)).steps[0]).toMatchObject({ op: "checklist", taskId: T.task.id, text: "Update docs" });
+    expect(ok(await planVoiceCommand(db, T.member.id, T.org.id, `add a subtask to ${ref} called write tests`)).steps[0]).toMatchObject({ op: "createTask", input: { parentId: T.task.id, title: "Write tests" } });
+    expect(ok(await planVoiceCommand(db, T.member.id, T.org.id, `set ${ref} to 5 points`)).steps[0]).toMatchObject({ op: "updateTask", input: { patch: { storyPoints: 5 } } });
+    expect(ok(await planVoiceCommand(db, T.member.id, T.org.id, `log 90 minutes on ${ref}`)).steps[0]).toMatchObject({ op: "logTime", input: { taskId: T.task.id, minutes: 90, date: new Date().toISOString().slice(0, 10) } });
+    expect(ok(await planVoiceCommand(db, T.viewer.id, T.org.id, `watch ${ref}`)).steps[0]).toMatchObject({ op: "watch", on: true });
+  });
+  it("respects roles for sprints, time off and writes", async () => {
+    expect(await planVoiceCommand(db, T.member.id, T.org.id, "start the next sprint")).toMatchObject({ ok: false, message: "Only workspace admins can start sprints." });
+    expect(await planVoiceCommand(db, T.admin.id, T.org.id, "start the next sprint")).toMatchObject({ ok: false, message: expect.stringContaining("no planned sprint") });
+    expect(await planVoiceCommand(db, T.member.id, T.org.id, "I'm off next friday")).toMatchObject({ ok: false });
+    const { parseSpokenDate } = await import("@/lib/voice/parse");
+    const nextFri = parseSpokenDate("next friday", new Date().toISOString().slice(0, 10));
+    expect(ok(await planVoiceCommand(db, T.admin.id, T.org.id, "I'm off next friday")).steps[0]).toMatchObject({ op: "timeOff", input: { userId: T.admin.id, startDate: nextFri, endDate: nextFri } });
+    expect(await planVoiceCommand(db, T.viewer.id, T.org.id, "log 2 hours on ENG-1")).toMatchObject({ ok: false });
+    expect(ok(await planVoiceCommand(db, T.viewer.id, T.org.id, "mark all notifications as read")).steps).toEqual([{ op: "readAll", organizationId: T.org.id }]);
+  });
+});
