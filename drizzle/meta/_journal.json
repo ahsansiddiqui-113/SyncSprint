@@ -78,6 +78,13 @@
       "when": 1795858041522,
       "tag": "0010_verify_existing_users",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1795949606839,
+      "tag": "0011_support_chat",
+      "breakpoints": true
     }
   ]
 }

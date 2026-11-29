@@ -53,6 +53,7 @@ export function PlatformConsole({ me, totals, companies, includeDemo }: { me: { 
       <header className="flex items-center gap-3 border-b border-border bg-white px-8 py-3">
         <Logo className="text-[15px] [&_svg]:h-6 [&_svg]:w-6" />
         <span className="rounded-md bg-primary-soft px-2 py-0.5 text-[13px] font-semibold text-primary">Console</span>
+        <Link href="/platform/support" className="ml-6 text-[14px] font-medium text-muted hover:text-foreground">Support inbox</Link>
         <span className="ml-auto text-[14px] text-muted">Signed in as {me.name} (platform owner)</span>
         <Link href="/w" className="text-[14px] font-medium text-primary hover:underline">Back to app</Link>
       </header>

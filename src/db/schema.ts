@@ -1394,6 +1394,44 @@ export const devLinks = pgTable(
   (t) => [uniqueIndex("dev_links_task_ext_idx").on(t.taskId, t.externalId), index("dev_links_org_idx").on(t.organizationId)]
 );
 
+/* -------------------------------------------------------------------------- */
+/*                 Live support chat (customers ↔ SyncSprint team)            */
+/* -------------------------------------------------------------------------- */
+
+export const supportStatusEnum = pgEnum("support_status", ["open", "closed"]);
+
+/** One conversation per customer at a time; the SyncSprint team answers from /platform/support. */
+export const supportConversations = pgTable(
+  "support_conversations",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    /** The workspace the customer was in when they started (context only; never grants access). */
+    organizationId: uuid("organization_id").references(() => organizations.id, { onDelete: "set null" }),
+    status: supportStatusEnum("status").default("open").notNull(),
+    /** Last page the customer wrote from, for context. */
+    lastPage: varchar("last_page", { length: 300 }),
+    unreadForUser: integer("unread_for_user").default(0).notNull(),
+    unreadForSupport: integer("unread_for_support").default(0).notNull(),
+    lastMessageAt: timestamp("last_message_at", { withTimezone: true }).defaultNow().notNull(),
+    ...timestamps,
+  },
+  (t) => [index("support_conv_user_idx").on(t.userId, t.status), index("support_conv_inbox_idx").on(t.status, t.lastMessageAt)]
+);
+
+export const supportMessages = pgTable(
+  "support_messages",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    conversationId: uuid("conversation_id").notNull().references(() => supportConversations.id, { onDelete: "cascade" }),
+    authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
+    fromSupport: boolean("from_support").default(false).notNull(),
+    body: text("body").notNull(),
+    ...timestamps,
+  },
+  (t) => [index("support_msg_conv_idx").on(t.conversationId, t.createdAt)]
+);
+
 export type User = typeof users.$inferSelect;
 export type Organization = typeof organizations.$inferSelect;
 export type OrgMember = typeof orgMembers.$inferSelect;
