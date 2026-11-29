@@ -9,6 +9,8 @@ import { listMyOrganizations, listProjects } from "@/server/services/workspace";
 import { guestProjects } from "@/server/services/guests";
 import { Sidebar } from "@/components/workspace/sidebar";
 import { CommandPalette } from "@/components/workspace/command-palette";
+import { VoiceAssistant } from "@/components/workspace/voice-assistant";
+import { Suspense } from "react";
 
 export default async function WorkspaceLayout({
   children,
@@ -67,6 +69,11 @@ export default async function WorkspaceLayout({
         )}
         <div className="relative min-h-0 flex-1 overflow-y-auto">{children}</div>
         {!guest && <CommandPalette org={{ id: org.id, slug: org.slug }} projects={projects.map((p) => ({ key: p.key, name: p.name }))} admin={admin} />}
+        {!guest && (
+          <Suspense>
+            <VoiceAssistant org={{ id: org.id, slug: org.slug }} />
+          </Suspense>
+        )}
       </div>
     </div>
   );
