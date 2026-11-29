@@ -17,7 +17,16 @@ export type ViewId = "board" | "list" | "table" | "sprints" | "calendar" | "time
 
 export type VoiceIntent =
   | { kind: "create_task"; title: string; projectKey: string | null; assignee: string | null; priority: Priority | null; type: ItemType; due: string | null; status: string | null }
-  | { kind: "update_task"; ref: string; status?: string; assignee?: string | null; priority?: Priority; due?: string | null; title?: string }
+  | { kind: "update_task"; ref: string; status?: string; assignee?: string | null; priority?: Priority; due?: string | null; title?: string; points?: number | null; estimate?: number | null; sprint?: "current" | "next" | "backlog" }
+  | { kind: "question"; topic: QuestionTopic; range?: "today" | "tomorrow" | "week" | "next_week"; status?: string; ref?: string; projectKey?: string | null; mine?: boolean }
+  | { kind: "tag"; ref: string; tag: string; on: boolean }
+  | { kind: "checklist"; ref: string; text: string }
+  | { kind: "subtask"; ref: string; title: string }
+  | { kind: "watch"; ref: string; on: boolean }
+  | { kind: "log_time"; ref: string; minutes: number; date: string }
+  | { kind: "read_all" }
+  | { kind: "sprint_action"; action: "start" | "complete"; projectKey: string | null }
+  | { kind: "time_off"; start: string; end: string }
   | { kind: "comment"; ref: string; text: string }
   | { kind: "start_timer"; ref: string }
   | { kind: "stop_timer" }
@@ -31,6 +40,8 @@ export type VoiceIntent =
   | { kind: "search"; query: string }
   | { kind: "help" }
   | { kind: "unknown" };
+
+export type QuestionTopic = "mine" | "due" | "overdue" | "in_status" | "task" | "workload" | "sprint" | "inbox" | "timer" | "summary";
 
 export type ParseContext = {
   /** Today as YYYY-MM-DD (the user's local date). */
@@ -255,7 +266,7 @@ function findAssignee(text: string, ctx: ParseContext, allowFor: boolean) {
 function findProject(text: string, ctx: ParseContext) {
   const names = alt(ctx.projects.flatMap((p) => [p.name.toLowerCase(), p.key.toLowerCase()]));
   if (!names) return null;
-  const r = matchClause(text, new RegExp(`\\b(?:in|to|into|under|on|for)\\s+(?:the\\s+)?(?:project\\s+)?(${names})(?:\\s+(?:project|board|space))?\\b`, "i"));
+  const r = matchClause(text, new RegExp(`\\b(?:in|to|into|under|on|for|of|from|about|across)\\s+(?:the\\s+)?(?:project\\s+)?(${names})(?:\\s+(?:project|board|space))?\\b`, "i"));
   if (!r) return null;
   const said = r.m[1]!.toLowerCase();
   const project = ctx.projects.find((p) => p.key.toLowerCase() === said) ?? ctx.projects.find((p) => p.name.toLowerCase() === said)!;
@@ -324,6 +335,51 @@ function parseNavigation(rest: string, ctx: ParseContext): VoiceIntent | null {
   return null;
 }
 
+/** Durations: "2 hours", "90 minutes", "an hour and a half", "half an hour", "1.5h", "2 hours and 15 minutes". */
+export function parseDuration(phrase: string): number | null {
+  const p = squash(phrase.toLowerCase());
+  if (/^half\s+an?\s+hour$/.test(p)) return 30;
+  if (/^(?:an?|one)\s+hour\s+and\s+a\s+half$/.test(p)) return 90;
+  const m = p.match(/^(\d+(?:\.\d+)?|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*(hours?|hrs?|h|minutes?|mins?|m)(?:\s+and\s+(\d+)\s*(?:minutes?|mins?|m))?(?:\s+and\s+a\s+half)?$/);
+  if (!m) return null;
+  const n = /^\d/.test(m[1]!) ? Number(m[1]) : toNumber(m[1]!);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  let minutes = /^h/.test(m[2]!) ? n * 60 : n;
+  if (m[3]) minutes += Number(m[3]);
+  if (/and\s+a\s+half$/.test(p)) minutes += /^h/.test(m[2]!) ? 30 : 0;
+  return Math.round(minutes);
+}
+const DURATION_PATTERN = "half\\s+an?\\s+hour|(?:an?|one)\\s+hour\\s+and\\s+a\\s+half|(?:\\d+(?:\\.\\d+)?|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\\s*(?:hours?|hrs?|h|minutes?|mins?|m)(?:\\s+and\\s+\\d+\\s*(?:minutes?|mins?|m))?(?:\\s+and\\s+a\\s+half)?";
+
+/** Questions about the workspace: answered from live data, nothing is changed. */
+function parseQuestion(text: string, ctx: ParseContext): VoiceIntent | null {
+  const l = text.toLowerCase();
+  const mine = /\b(?:i|me|my|mine)\b/.test(l);
+  const proj = findProject(text, ctx)?.value ?? null;
+  const asks = /^(?:what|whats|what's|which|who|whos|who's|how|hows|how's|any|anything|is|are|do|does|did|show|list|tell|give|read|when|catch|summari[sz]e)\b/.test(l);
+  if (!asks) return null;
+
+  if (/\b(?:timer|tracking)\b/.test(l) && /\b(?:how\s+long|running|at|status)\b/.test(l)) return { kind: "question", topic: "timer" };
+  if (/\b(?:notifications?|messages?|mentions?|inbox)\b|\bwhat\s+did\s+i\s+miss\b|\bunread\b/.test(l)) return { kind: "question", topic: "inbox" };
+  if (/\b(?:summary|overview|status\s+update|update\s+me|catch\s+me\s+up|what(?:'s|s|\s+is)\s+(?:going\s+on|happening|new)|daily\s+(?:standup|summary)|summari[sz]e)\b/.test(l)) return { kind: "question", topic: "summary", projectKey: proj };
+  if (/\bsprint\b/.test(l)) return { kind: "question", topic: "sprint", projectKey: proj };
+  if (/\b(?:overloaded|over\s+capacity|workload|capacity|who(?:'s|s|\s+is)\s+(?:busy|free|available)|who\s+has\s+(?:too\s+much|room|time))\b/.test(l)) return { kind: "question", topic: "workload" };
+  if (/\b(?:overdue|past\s+due|late|behind)\b/.test(l)) return { kind: "question", topic: "overdue", mine, projectKey: proj };
+  const due = l.match(/\bdue\s+(today|tomorrow|this\s+week|next\s+week)\b/) ?? l.match(/\b(today|tomorrow|this\s+week|next\s+week)\b.*\bdue\b/);
+  if (due) {
+    const r = due[1]!.replace(/\s+/g, " ");
+    return { kind: "question", topic: "due", range: r === "this week" ? "week" : r === "next week" ? "next_week" : (r as "today" | "tomorrow"), mine, projectKey: proj };
+  }
+  const ref = findTaskRef(text, ctx);
+  if (ref) return { kind: "question", topic: "task", ref: ref.value };
+  if (/\b(?:assigned\s+to\s+me|on\s+my\s+plate|my\s+(?:open\s+)?(?:tasks|tickets|work)|should\s+i\s+(?:work\s+on|do)|am\s+i\s+working\s+on|do\s+i\s+have)\b/.test(l)) return { kind: "question", topic: "mine", projectKey: proj };
+  const st =
+    text.match(new RegExp(`\\b(?:in|still\\s+in|under)\\s+(?:the\\s+)?(${statusAlternatives(ctx)})\\b`, "i")) ??
+    text.match(/(?:\b(?:are|is|still|currently)|\bwhat'?s|\bwhats)\s+(?:still\s+)?(in\s+progress|in\s+review|in\s+testing|done|completed|finished|blocked)\b/i);
+  if (st && /\b(?:what|which|how\s+many|show|list|any)\b/.test(l)) return { kind: "question", topic: "in_status", status: canonicalStatus(st[1]!, ctx), projectKey: proj };
+  return null;
+}
+
 export function parseVoiceCommand(raw: string, ctx: ParseContext): VoiceIntent {
   const text = cleanUtterance(raw);
   if (!text) return { kind: "unknown" };
@@ -332,6 +388,26 @@ export function parseVoiceCommand(raw: string, ctx: ParseContext): VoiceIntent {
   if (/^(?:help|what\s+can\s+(?:i|you)\s+(?:say|do|ask)|show\s+(?:me\s+)?(?:the\s+)?commands|commands|how\s+do\s+i\s+use\s+(?:this|voice))\b/.test(lower)) return { kind: "help" };
 
   if (/^(?:stop|end|pause|finish)\s+(?:the\s+|my\s+)?(?:timer|time\s+tracking|tracking|clock)\b/.test(lower)) return { kind: "stop_timer" };
+
+  if (/^(?:mark|set)\s+(?:all\s+)?(?:of\s+)?(?:my\s+)?(?:notifications|inbox|messages)\s+(?:as\s+)?read\b|^(?:clear|empty)\s+(?:my\s+)?(?:inbox|notifications)\b|^mark\s+(?:everything|all)\s+(?:as\s+)?read\b/.test(lower)) return { kind: "read_all" };
+
+  // Sprints: "start the next sprint", "complete the current sprint in Engineering".
+  let sm = text.match(/^(start|begin|kick\s+off|complete|finish|end|close)\s+(?:the\s+)?(?:next|new|planned|current|active|this|running)?\s*sprint\b(.*)$/i);
+  if (sm) {
+    const proj = findProject(sm[2]!, ctx);
+    return { kind: "sprint_action", action: /^(?:start|begin|kick)/i.test(sm[1]!) ? "start" : "complete", projectKey: proj?.value ?? null };
+  }
+
+  // Time off for yourself: "I'm off on Friday", "book time off from Monday to Wednesday".
+  sm = text.match(new RegExp(`^(?:i(?:'m|\\s+am|\\s+will\\s+be|'ll\\s+be)\\s+(?:off|out|away|sick|on\\s+(?:leave|vacation|holiday))|(?:book|add|take|request|log)\\s+(?:a\\s+)?(?:day\\s+off|time\\s+off|leave|vacation|holiday|sick\\s+day))\\s+(?:on\\s+|for\\s+|from\\s+)?(${DATE_PATTERN})(?:\\s+(?:to|until|till|through)\\s+(${DATE_PATTERN}))?$`, "i"));
+  if (sm) {
+    const start = parseSpokenDate(sm[1]!, ctx.today);
+    const end = sm[2] ? parseSpokenDate(sm[2], ctx.today) : start;
+    if (start && end && end >= start) return { kind: "time_off", start, end };
+  }
+
+  const question = parseQuestion(text, ctx);
+  if (question) return question;
 
   // Create a workspace / project / doc / goal / sprint (checked before tasks: "create a project called…").
   let m = text.match(/^(?:create|add|make|start|set\s+up|new|open)\s+(?:a\s+|an\s+)?(?:new\s+)?(?:workspace|organi[sz]ation|company(?:\s+workspace)?)\s+(?:called|named|titled|for)?\s*(.+)$/i);
@@ -424,7 +500,31 @@ export function parseVoiceCommand(raw: string, ctx: ParseContext): VoiceIntent {
     m = around.match(/\b(?:add\s+(?:a\s+)?)?(?:comment|note|reply)\s+(?:on|to)?\s*REF\s*[:,]?\s*(?:saying|that\s+says|with)?\s*(.+)$/i) ?? around.match(/\b(?:add\s+(?:a\s+)?)?(?:comment|note)\s+(?:saying|that\s+says)?\s*(.+?)\s+(?:on|to)\s+REF\s*$/i);
     if (m && squash(m[1]!) && !/^REF$/.test(squash(m[1]!))) return { kind: "comment", ref: ref.value, text: sentence(m[1]!.replace(/\bREF\b/, ref.value)) };
 
-    if (/\b(?:start|begin)\s+(?:a\s+|the\s+|my\s+)?(?:timer|tracking|time\s+tracking|clock)\b|\btrack\s+(?:my\s+)?time\b|\bstart\s+tracking\b/.test(aLower)) return { kind: "start_timer", ref: ref.value };
+    if (/\b(?:start|begin)\s+(?:a\s+|the\s+|my\s+)?(?:timer|tracking|time\s+tracking|clock)\b|\btrack\s+(?:my\s+)?time\b|\bstart\s+tracking\b/.test(aLower) && !new RegExp(DURATION_PATTERN, "i").test(aLower)) return { kind: "start_timer", ref: ref.value };
+
+    // Log time: "log 2 hours on ENG-12", "I spent an hour and a half on ENG-12 yesterday".
+    m = around.match(new RegExp(`\\b(?:log|add|record|track|spent|put\\s+in|worked)\\s+(${DURATION_PATTERN})\\s+(?:on|to|for|working\\s+on|of\\s+work\\s+on)\\s+REF(?:\\s+(${DATE_PATTERN}|yesterday))?`, "i"));
+    if (m) {
+      const minutes = parseDuration(m[1]!);
+      const day = m[2] ? (m[2].toLowerCase() === "yesterday" ? plusDays(ctx.today, -1) : parseSpokenDate(m[2], ctx.today)) : ctx.today;
+      if (minutes && day) return { kind: "log_time", ref: ref.value, minutes, date: day };
+    }
+
+    // Watching.
+    if (/^(?:watch|follow|subscribe\s+to|keep\s+me\s+(?:posted|updated)\s+on)\s+REF\b/i.test(around.trim())) return { kind: "watch", ref: ref.value, on: true };
+    if (/^(?:unwatch|unfollow|stop\s+(?:watching|following)|unsubscribe\s+from)\s+REF\b/i.test(around.trim())) return { kind: "watch", ref: ref.value, on: false };
+
+    // Tags: "tag ENG-12 as backend", "add the security tag to ENG-12", "remove the urgent tag from ENG-12".
+    m = around.match(/\b(?:tag|label)\s+REF\s+(?:as|with)\s+(?:the\s+|a\s+)?(.+?)(?:\s+(?:tag|label))?$/i) ?? around.match(/\badd\s+(?:the\s+|a\s+)?(.+?)\s+(?:tag|label)\s+(?:to|on)\s+REF\b/i);
+    if (m) return { kind: "tag", ref: ref.value, tag: squash(m[1]!), on: true };
+    m = around.match(/\bremove\s+(?:the\s+)?(.+?)\s+(?:tag|label)\s+from\s+REF\b/i);
+    if (m) return { kind: "tag", ref: ref.value, tag: squash(m[1]!), on: false };
+
+    // Checklist items and subtasks.
+    m = around.match(/\badd\s+(?:a\s+)?(?:checklist\s+item|to-?do\s+item|check\s*item)\s+(?:to|on|for)\s+REF\s*[:,]?\s*(?:called|saying|to)?\s*(.+)$/i) ?? around.match(/\badd\s+(.+?)\s+to\s+(?:the\s+)?checklist\s+(?:of|on|for)\s+REF\s*$/i);
+    if (m) return { kind: "checklist", ref: ref.value, text: sentence(m[1]!) };
+    m = around.match(/\b(?:add|create|make)\s+(?:a\s+)?(?:new\s+)?sub-?task\s+(?:to|on|under|for)\s+REF\s*[:,]?\s*(?:called|named|titled|to)?\s*(.+)$/i) ?? around.match(/\b(?:add|create)\s+(?:a\s+)?sub-?task\s+(?:called|named|to)\s+(.+?)\s+(?:to|on|under|for)\s+REF\s*$/i);
+    if (m) return { kind: "subtask", ref: ref.value, title: sentence(m[1]!) };
 
     m = around.match(/\brename\s+REF\s+(?:to|as)\s+(.+)$/i) ?? around.match(/\b(?:change|set)\s+(?:the\s+)?title\s+(?:of\s+)?REF\s+to\s+(.+)$/i);
     if (m) return { kind: "update_task", ref: ref.value, title: sentence(m[1]!) };
@@ -455,6 +555,16 @@ export function parseVoiceCommand(raw: string, ctx: ParseContext): VoiceIntent {
       })();
     if (due) upd.due = due.value;
     if (/\b(?:remove|clear|no)\s+(?:the\s+)?due\s+date\b/.test(aLower)) upd.due = null;
+    // Story points: "ENG-12 is 5 points", "give ENG-12 3 story points", "set the points of ENG-12 to 8".
+    const pts = around.match(/\bREF\s+(?:to|is|at|as|=)\s+(\d{1,3})\s+(?:story\s+)?points?\b/i) ?? around.match(/\b(?:give|set)\s+REF\s+(?:to\s+)?(\d{1,3})\s+(?:story\s+)?points?\b/i) ?? around.match(/\b(?:story\s+)?points?\s+(?:of|for|on)\s+REF\s+(?:to|is|at)\s+(\d{1,3})\b/i);
+    if (pts) upd.points = Number(pts[1]);
+    // Estimates: "estimate ENG-12 at 4 hours", "ENG-12 will take 2 days".
+    const est = around.match(/\bestimate\s+REF\s+(?:at|to|as)\s+(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|days?)\b/i) ?? around.match(/\bREF\s+(?:will\s+take|takes|should\s+take)\s+(?:about\s+)?(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|days?)\b/i);
+    if (est) upd.estimate = Number(est[1]) * (/^d/i.test(est[2]!) ? 8 : 1);
+    // Sprint planning: "add ENG-12 to the current sprint", "take ENG-12 out of the sprint".
+    const sp = around.match(/\b(?:add|move|put|pull|bring)\s+REF\s+(?:to|into|in)\s+(?:the\s+)?(current|this|active|next|upcoming)\s+sprint\b/i);
+    if (sp) upd.sprint = /^(?:next|upcoming)$/i.test(sp[1]!) ? "next" : "current";
+    if (/\b(?:remove|take|pull|drop)\s+REF\s+(?:from|out\s+of)\s+(?:the\s+)?(?:current\s+|this\s+)?sprint\b/i.test(around)) upd.sprint = "backlog";
     if (Object.keys(upd).length > 2) return upd;
 
     if (NAV_VERB.test(text) || /^REF$/.test(around.trim())) return { kind: "navigate", page: "task", ref: ref.value };
@@ -483,4 +593,22 @@ export const VOICE_EXAMPLES = [
   "Open the engineering timeline",
   "Go to inbox",
   "Search for invoices",
+  "What's assigned to me?",
+  "What's overdue?",
+  "What's due this week?",
+  "What's in review?",
+  "What's the status of ENG-12?",
+  "Who's overloaded this week?",
+  "How's the sprint going?",
+  "Give me a summary",
+  "Log 2 hours on ENG-12",
+  "Tag ENG-12 as backend",
+  "Add a subtask to ENG-12 called write tests",
+  "Add a checklist item to ENG-12: update the docs",
+  "Set ENG-12 to 5 points",
+  "Add ENG-12 to the current sprint",
+  "Watch ENG-12",
+  "Mark all notifications as read",
+  "Start the next sprint",
+  "I'm off next Friday",
 ];
