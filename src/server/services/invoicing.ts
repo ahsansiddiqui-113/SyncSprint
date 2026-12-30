@@ -474,8 +474,8 @@ export function groupEntries(entries: BillableEntry[], rates: RateRow[], clientD
         description: (counts.get(g.description)! > 1 ? `${g.description} @ ${(g.unitCents / 100).toFixed(2)}/h` : g.description).slice(0, 300),
         quantity,
         unitCents: g.unitCents,
-        // Exact minutes, not the rounded hours, so many small entries never drift.
-        amountCents: Math.round((g.minutes * g.unitCents) / 60),
+        // Hours shown × rate = amount, so the client can check every line (and editing a draft never changes it).
+        amountCents: lineAmount(quantity, g.unitCents),
         projectId: g.projectId,
       };
     });
@@ -530,7 +530,9 @@ export async function createInvoiceFromTime(conn: DB, actorId: string, organizat
       .values({
         organizationId, clientId: client.id, number: await nextInvoiceNumber(tx, organizationId), issueDate, dueDate: addDays(issueDate, input.dueDays),
         currency: await orgCurrency(tx, organizationId), subtotalCents: totals.subtotalCents, taxPercent: input.taxPercent, totalCents: totals.totalCents,
-        notes: input.notes ?? null, publicToken: newToken(), periodStart: input.periodStart, periodEnd: input.periodEnd, createdById: actorId,
+        notes: input.notes ?? null, publicToken: newToken(),
+        // The printed period is the time actually billed ("everything to date" would otherwise print 2000-01-01).
+        periodStart: entries[0]!.day, periodEnd: entries[entries.length - 1]!.day, createdById: actorId,
       })
       .returning();
     await tx.insert(invoiceLines).values(lines.map((l, i) => ({ organizationId, invoiceId: inv!.id, position: i, ...l })));

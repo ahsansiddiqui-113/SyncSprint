@@ -351,7 +351,7 @@ function TicketPane({
             e.preventDefault();
             void send();
           }}
-          className={cn("border-t border-border p-4", internal ? "bg-amber-50/60" : "bg-white")}
+          className={cn("border-t border-border p-4 sm:pr-20" /* room for the floating support bubble */, internal ? "bg-amber-50/60" : "bg-white")}
         >
           <div className="mb-2 flex flex-wrap items-center gap-2">
             <div className="flex rounded-lg border border-border bg-white p-0.5" role="group" aria-label="Message type">

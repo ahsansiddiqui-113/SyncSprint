@@ -55,7 +55,7 @@ describe("rate resolution", () => {
     );
     expect(lines).toHaveLength(2);
     const at100 = lines.find((l) => l.unitCents === 10000)!;
-    expect(at100.amountCents).toBe(6667); // 40 min × $100/h, rounded once
+    expect(at100.amountCents).toBe(6700); // 40 min = 0.67 h shown × $100/h
     expect(at100.quantity).toBe(0.67);
     expect(lines.find((l) => l.unitCents === 20000)!.amountCents).toBe(30000);
   });
