@@ -10,11 +10,14 @@ export type BarDatum = { label: string; value: number; secondary?: number };
 const PRIMARY = "#7b68ee";
 const SECONDARY = "#c4bbf7";
 
+// Axis top = 4 round steps, so the quarter gridlines land on clean numbers (no "1.3 tasks").
 const nice = (max: number) => {
-  if (max <= 0) return 1;
-  const p = 10 ** Math.floor(Math.log10(max));
-  const n = max / p;
-  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p;
+  if (max <= 0) return 4;
+  const raw = max / 4;
+  const p = 10 ** Math.floor(Math.log10(raw));
+  const n = raw / p;
+  const step = (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 && p >= 10 ? 2.5 : n <= 5 ? 5 : 10) * p;
+  return step * 4;
 };
 const fmt = (n: number) => (Math.abs(n) >= 1000 ? `${Math.round(n / 100) / 10}k` : Number.isInteger(n) ? String(n) : n.toFixed(1));
 

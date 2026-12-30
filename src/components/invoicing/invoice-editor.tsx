@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
 import { InvoiceDocument } from "@/components/invoicing/invoice-document";
-import { INVOICE_STATUS_STYLE, centsToInput, fmtMinutes, formatCents, parseMoney } from "@/components/invoicing/money";
+import { INVOICE_STATUS_STYLE, centsToInput, formatCents, parseMoney } from "@/components/invoicing/money";
 
 type Invoice = Awaited<ReturnType<typeof getInvoice>>;
 type LineDraft = { key: string; description: string; quantity: string; unit: string; projectId: string | null };
@@ -98,7 +98,7 @@ export function InvoiceEditor({ org, initial, clients, publicUrl }: { org: { id:
     <div className="space-y-6">
       <div className="flex flex-wrap items-center gap-3">
         <Badge className={cn("text-[14px] capitalize", INVOICE_STATUS_STYLE[inv.status])}>{inv.status}</Badge>
-        {inv.timeEntries > 0 && <span className="text-[14px] text-subtle">{inv.timeEntries} time entries · {fmtMinutes(inv.timeMinutes)} hours billed</span>}
+        {inv.timeEntries > 0 && <span className="text-[14px] text-subtle">{inv.timeEntries} time entries · {Math.floor(inv.timeMinutes / 60)}h {String(Math.round(inv.timeMinutes % 60)).padStart(2, "0")}m billed</span>}
         <div className="ml-auto flex flex-wrap gap-2">
           {isDraft && (
             <div className="flex rounded-lg border border-border-strong bg-white p-0.5">
