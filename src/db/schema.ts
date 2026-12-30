@@ -167,6 +167,13 @@ export const organizations = pgTable(
     /** SCIM bearer token (sha-256), for automatic user provisioning from an identity provider. */
     scimTokenHash: varchar("scim_token_hash", { length: 64 }),
     onboardingDismissedAt: timestamp("onboarding_dismissed_at", { withTimezone: true }),
+    // ---- business modules ----
+    /** Race-free invoice numbering (UPDATE ... RETURNING), like projects.taskCounter. */
+    invoiceCounter: integer("invoice_counter").default(0).notNull(),
+    /** Currency for rates and invoices (ISO 4217). */
+    currency: varchar("currency", { length: 3 }).default("USD").notNull(),
+    /** Publish released versions at /changelog/<slug>. */
+    changelogEnabled: boolean("changelog_enabled").default(false).notNull(),
     ...timestamps,
   },
   (t) => [uniqueIndex("orgs_slug_idx").on(t.slug), index("orgs_polar_sub_idx").on(t.polarSubscriptionId)]
@@ -238,6 +245,8 @@ export const projects = pgTable(
     statusUpdatedById: uuid("status_updated_by_id").references((): AnyPgColumn => users.id, { onDelete: "set null" }),
     /** Secret part of the project's email-to-task address (null = off). */
     inboundEmailToken: varchar("inbound_email_token", { length: 40 }),
+    /** The client this project is for (CRM-lite); drives invoicing and client reports. */
+    clientId: uuid("client_id").references((): AnyPgColumn => clients.id, { onDelete: "set null" }),
     ...timestamps,
   },
   (t) => [
@@ -639,6 +648,10 @@ export const timeEntries = pgTable(
     minutes: integer("minutes"),
     note: varchar("note", { length: 200 }),
     manual: boolean("manual").default(false).notNull(),
+    /** Counts toward invoices (non-billable time is still on timesheets). */
+    billable: boolean("billable").default(true).notNull(),
+    /** Set once the time is on an invoice, so it is never billed twice. */
+    invoiceId: uuid("invoice_id").references((): AnyPgColumn => invoices.id, { onDelete: "set null" }),
     ...timestamps,
   },
   (t) => [
@@ -1430,6 +1443,404 @@ export const supportMessages = pgTable(
     ...timestamps,
   },
   (t) => [index("support_msg_conv_idx").on(t.conversationId, t.createdAt)]
+);
+
+/* -------------------------------------------------------------------------- */
+/*                               Business modules                              */
+/* -------------------------------------------------------------------------- */
+
+// ---- Clients (CRM-lite) ----
+export const clients = pgTable(
+  "clients",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    name: varchar("name", { length: 120 }).notNull(),
+    email: varchar("email", { length: 255 }),
+    phone: varchar("phone", { length: 40 }),
+    website: varchar("website", { length: 200 }),
+    address: varchar("address", { length: 500 }),
+    notes: text("notes"),
+    /** Default hourly rate in cents for this client's projects (null = fall back to member/workspace rates). */
+    defaultRateCents: integer("default_rate_cents"),
+    archived: boolean("archived").default(false).notNull(),
+    createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("clients_org_name_idx").on(t.organizationId, t.name), index("clients_org_idx").on(t.organizationId, t.archived)]
+);
+
+export const clientContacts = pgTable(
+  "client_contacts",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    clientId: uuid("client_id").notNull().references(() => clients.id, { onDelete: "cascade" }),
+    name: varchar("name", { length: 120 }).notNull(),
+    email: varchar("email", { length: 255 }),
+    phone: varchar("phone", { length: 40 }),
+    title: varchar("title", { length: 80 }),
+    ...timestamps,
+  },
+  (t) => [index("client_contacts_client_idx").on(t.organizationId, t.clientId)]
+);
+
+// ---- Timesheets & invoicing ----
+export const timesheetStatusEnum = pgEnum("timesheet_status", ["draft", "submitted", "approved", "rejected"]);
+export const invoiceStatusEnum = pgEnum("invoice_status", ["draft", "sent", "paid", "void"]);
+
+/** Hourly rates. Most specific wins: member+project, project, member, client default, workspace default (both null). */
+export const hourlyRates = pgTable(
+  "hourly_rates",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id").references(() => projects.id, { onDelete: "cascade" }),
+    rateCents: integer("rate_cents").notNull(),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex("hourly_rates_scope_idx").on(t.organizationId, sql`coalesce(${t.userId}, '00000000-0000-0000-0000-000000000000'::uuid)`, sql`coalesce(${t.projectId}, '00000000-0000-0000-0000-000000000000'::uuid)`),
+    check("hourly_rates_positive", sql`${t.rateCents} >= 0`),
+  ]
+);
+
+/** One per member per week (Monday). Approved weeks lock their time entries. */
+export const timesheets = pgTable(
+  "timesheets",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    weekStart: date("week_start").notNull(),
+    status: timesheetStatusEnum("status").default("draft").notNull(),
+    note: varchar("note", { length: 500 }),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }),
+    decidedById: uuid("decided_by_id").references(() => users.id, { onDelete: "set null" }),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    decisionNote: varchar("decision_note", { length: 500 }),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("timesheets_user_week_idx").on(t.organizationId, t.userId, t.weekStart), index("timesheets_status_idx").on(t.organizationId, t.status)]
+);
+
+export const invoices = pgTable(
+  "invoices",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    clientId: uuid("client_id").references(() => clients.id, { onDelete: "set null" }),
+    number: integer("number").notNull(),
+    status: invoiceStatusEnum("status").default("draft").notNull(),
+    issueDate: date("issue_date").notNull(),
+    dueDate: date("due_date"),
+    currency: varchar("currency", { length: 3 }).notNull(),
+    subtotalCents: integer("subtotal_cents").default(0).notNull(),
+    taxPercent: doublePrecision("tax_percent").default(0).notNull(),
+    totalCents: integer("total_cents").default(0).notNull(),
+    notes: text("notes"),
+    /** Unguessable link for the client to view/print the invoice without signing in. */
+    publicToken: varchar("public_token", { length: 40 }).notNull(),
+    periodStart: date("period_start"),
+    periodEnd: date("period_end"),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    paidAt: timestamp("paid_at", { withTimezone: true }),
+    createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex("invoices_org_number_idx").on(t.organizationId, t.number),
+    uniqueIndex("invoices_token_idx").on(t.publicToken),
+    index("invoices_client_idx").on(t.organizationId, t.clientId),
+  ]
+);
+
+export const invoiceLines = pgTable(
+  "invoice_lines",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    invoiceId: uuid("invoice_id").notNull().references(() => invoices.id, { onDelete: "cascade" }),
+    description: varchar("description", { length: 300 }).notNull(),
+    /** Hours for time lines, units otherwise. */
+    quantity: doublePrecision("quantity").notNull(),
+    unitCents: integer("unit_cents").notNull(),
+    amountCents: integer("amount_cents").notNull(),
+    projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
+    position: integer("position").default(0).notNull(),
+    ...timestamps,
+  },
+  (t) => [index("invoice_lines_invoice_idx").on(t.invoiceId, t.position)]
+);
+
+// ---- Service desk ----
+export const deskTicketStatusEnum = pgEnum("desk_ticket_status", ["new", "open", "pending", "resolved", "closed"]);
+
+/** A help desk with a public request portal (/help/<token>) and SLA targets. */
+export const desks = pgTable(
+  "desks",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    name: varchar("name", { length: 120 }).notNull(),
+    /** Ticket refs look like HELP-12. */
+    key: varchar("key", { length: 10 }).notNull(),
+    intro: varchar("intro", { length: 1000 }),
+    portalToken: varchar("portal_token", { length: 40 }).notNull(),
+    portalEnabled: boolean("portal_enabled").default(true).notNull(),
+    /** Where "Create task" puts escalated tickets (optional). */
+    projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
+    /** SLA targets in minutes (null = none). */
+    firstResponseMins: integer("first_response_mins"),
+    resolveMins: integer("resolve_mins"),
+    ticketCounter: integer("ticket_counter").default(0).notNull(),
+    createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("desks_portal_token_idx").on(t.portalToken), uniqueIndex("desks_org_key_idx").on(t.organizationId, t.key)]
+);
+
+export const deskTickets = pgTable(
+  "desk_tickets",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    deskId: uuid("desk_id").notNull().references(() => desks.id, { onDelete: "cascade" }),
+    number: integer("number").notNull(),
+    subject: varchar("subject", { length: 200 }).notNull(),
+    status: deskTicketStatusEnum("status").default("new").notNull(),
+    priority: taskPriorityEnum("priority").default("medium").notNull(),
+    /** portal | email | agent */
+    channel: varchar("channel", { length: 10 }).default("portal").notNull(),
+    requesterName: varchar("requester_name", { length: 120 }).notNull(),
+    requesterEmail: varchar("requester_email", { length: 255 }).notNull(),
+    /** Unguessable link the requester uses to follow and reply (only a hash would be safer; the token is random and single-purpose). */
+    accessToken: varchar("access_token", { length: 40 }).notNull(),
+    assigneeId: uuid("assignee_id").references(() => users.id, { onDelete: "set null" }),
+    clientId: uuid("client_id").references(() => clients.id, { onDelete: "set null" }),
+    taskId: uuid("task_id").references(() => tasks.id, { onDelete: "set null" }),
+    firstResponseDueAt: timestamp("first_response_due_at", { withTimezone: true }),
+    resolveDueAt: timestamp("resolve_due_at", { withTimezone: true }),
+    firstResponseAt: timestamp("first_response_at", { withTimezone: true }),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    lastActivityAt: timestamp("last_activity_at", { withTimezone: true }).defaultNow().notNull(),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex("desk_tickets_number_idx").on(t.deskId, t.number),
+    uniqueIndex("desk_tickets_token_idx").on(t.accessToken),
+    index("desk_tickets_queue_idx").on(t.organizationId, t.deskId, t.status, t.lastActivityAt),
+    index("desk_tickets_assignee_idx").on(t.organizationId, t.assigneeId, t.status),
+  ]
+);
+
+export const deskMessages = pgTable(
+  "desk_messages",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    ticketId: uuid("ticket_id").notNull().references(() => deskTickets.id, { onDelete: "cascade" }),
+    /** Agent who wrote it (null = the requester). */
+    authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
+    fromRequester: boolean("from_requester").default(false).notNull(),
+    /** Internal notes are never shown to the requester. */
+    internal: boolean("internal").default(false).notNull(),
+    body: text("body").notNull(),
+    ...timestamps,
+  },
+  (t) => [index("desk_messages_ticket_idx").on(t.ticketId, t.createdAt)]
+);
+
+/** Canned replies ("macros"). */
+export const deskMacros = pgTable(
+  "desk_macros",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    deskId: uuid("desk_id").references(() => desks.id, { onDelete: "cascade" }),
+    title: varchar("title", { length: 80 }).notNull(),
+    body: text("body").notNull(),
+    ...timestamps,
+  },
+  (t) => [index("desk_macros_org_idx").on(t.organizationId, t.deskId)]
+);
+
+// ---- Releases & changelog ----
+export const releaseStatusEnum = pgEnum("release_status", ["planned", "released"]);
+
+export const releases = pgTable(
+  "releases",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+    name: varchar("name", { length: 60 }).notNull(),
+    status: releaseStatusEnum("status").default("planned").notNull(),
+    targetDate: date("target_date"),
+    releasedAt: timestamp("released_at", { withTimezone: true }),
+    /** Release notes (plain text with simple "- " bullets); generated from tasks, then editable. */
+    notes: text("notes"),
+    /** Shown on the workspace's public changelog (when the workspace has it on). */
+    published: boolean("published").default(false).notNull(),
+    createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("releases_project_name_idx").on(t.projectId, t.name), index("releases_org_idx").on(t.organizationId, t.status, t.releasedAt)]
+);
+
+export const releaseTasks = pgTable(
+  "release_tasks",
+  {
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    releaseId: uuid("release_id").notNull().references(() => releases.id, { onDelete: "cascade" }),
+    taskId: uuid("task_id").notNull().references(() => tasks.id, { onDelete: "cascade" }),
+    ...timestamps,
+  },
+  (t) => [primaryKey({ columns: [t.releaseId, t.taskId] }), index("release_tasks_task_idx").on(t.organizationId, t.taskId)]
+);
+
+// ---- Stand-ups & retros ----
+export const retroStatusEnum = pgEnum("retro_status", ["collecting", "voting", "done"]);
+
+/** An async daily check-in for a team (or the whole workspace when teamId is null). */
+export const standups = pgTable(
+  "standups",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    name: varchar("name", { length: 80 }).notNull(),
+    teamId: uuid("team_id").references(() => teams.id, { onDelete: "cascade" }),
+    questions: jsonb("questions").$type<string[]>().notNull(),
+    /** ISO weekdays it runs on (1 = Monday). */
+    days: jsonb("days").$type<number[]>().notNull(),
+    active: boolean("active").default(true).notNull(),
+    createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    ...timestamps,
+  },
+  (t) => [index("standups_org_idx").on(t.organizationId)]
+);
+
+export const standupEntries = pgTable(
+  "standup_entries",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    standupId: uuid("standup_id").notNull().references(() => standups.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    date: date("date").notNull(),
+    answers: jsonb("answers").$type<string[]>().notNull(),
+    blocked: boolean("blocked").default(false).notNull(),
+    /** 1 (rough) .. 5 (great), optional. */
+    mood: integer("mood"),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("standup_entries_one_idx").on(t.standupId, t.userId, t.date), index("standup_entries_date_idx").on(t.organizationId, t.standupId, t.date)]
+);
+
+export const retros = pgTable(
+  "retros",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    title: varchar("title", { length: 120 }).notNull(),
+    projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
+    sprintId: uuid("sprint_id").references(() => sprints.id, { onDelete: "set null" }),
+    status: retroStatusEnum("status").default("collecting").notNull(),
+    columns: jsonb("columns").$type<string[]>().notNull(),
+    /** Hide who wrote each card. */
+    anonymous: boolean("anonymous").default(true).notNull(),
+    votesPerPerson: integer("votes_per_person").default(5).notNull(),
+    createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    ...timestamps,
+  },
+  (t) => [index("retros_org_idx").on(t.organizationId, t.createdAt)]
+);
+
+export const retroItems = pgTable(
+  "retro_items",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    retroId: uuid("retro_id").notNull().references(() => retros.id, { onDelete: "cascade" }),
+    column: varchar("column", { length: 40 }).notNull(),
+    body: varchar("body", { length: 500 }).notNull(),
+    authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
+    /** The task an action item became. */
+    taskId: uuid("task_id").references(() => tasks.id, { onDelete: "set null" }),
+    ...timestamps,
+  },
+  (t) => [index("retro_items_retro_idx").on(t.retroId)]
+);
+
+export const retroVotes = pgTable(
+  "retro_votes",
+  {
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    itemId: uuid("item_id").notNull().references(() => retroItems.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    ...timestamps,
+  },
+  (t) => [primaryKey({ columns: [t.itemId, t.userId] })]
+);
+
+// ---- Reports center ----
+/** A member's emailed copy of a report (weekly or daily). */
+export const reportSubscriptions = pgTable(
+  "report_subscriptions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    report: varchar("report", { length: 40 }).notNull(),
+    frequency: digestEnum("frequency").default("weekly").notNull(),
+    lastSentAt: timestamp("last_sent_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("report_subs_one_idx").on(t.organizationId, t.userId, t.report)]
+);
+
+// ---- Owner growth dashboard ----
+/** Daily snapshot of platform numbers, for trend charts (written by the cron). */
+export const platformMetricsDaily = pgTable("platform_metrics_daily", {
+  day: date("day").primaryKey(),
+  mrrCents: integer("mrr_cents").notNull(),
+  workspaces: integer("workspaces").notNull(),
+  paying: integer("paying").notNull(),
+  trialing: integer("trialing").notNull(),
+  users: integer("users").notNull(),
+  signups: integer("signups").notNull(),
+  ...timestamps,
+});
+
+/** In-app announcements from the SyncSprint team to every user (or only workspace admins). */
+export const announcements = pgTable(
+  "announcements",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    title: varchar("title", { length: 120 }).notNull(),
+    body: varchar("body", { length: 1000 }).notNull(),
+    /** info | new | warning */
+    level: varchar("level", { length: 10 }).default("info").notNull(),
+    /** all | admins */
+    audience: varchar("audience", { length: 10 }).default("all").notNull(),
+    linkUrl: varchar("link_url", { length: 300 }),
+    startsAt: timestamp("starts_at", { withTimezone: true }).defaultNow().notNull(),
+    endsAt: timestamp("ends_at", { withTimezone: true }),
+    createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    ...timestamps,
+  },
+  (t) => [index("announcements_live_idx").on(t.startsAt, t.endsAt)]
+);
+
+export const announcementDismissals = pgTable(
+  "announcement_dismissals",
+  {
+    announcementId: uuid("announcement_id").notNull().references(() => announcements.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    ...timestamps,
+  },
+  (t) => [primaryKey({ columns: [t.announcementId, t.userId] })]
 );
 
 export type User = typeof users.$inferSelect;

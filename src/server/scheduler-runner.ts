@@ -4,7 +4,11 @@ import { broadcastOrgEvent } from "@/server/realtime-hub";
 import { acquireLease, releaseLease, runScheduledAutomations } from "@/server/services/scheduler";
 import { purgeAuditLogs } from "@/server/services/security";
 import { deliverDueReminders } from "@/server/services/reminders";
-import { fanOutNotifications, sendDigests } from "@/server/services/outbound";
+import { fanOutNotifications, sendDigests, sendEmail } from "@/server/services/outbound";
+import { sendDueReportEmails } from "@/server/services/reports";
+import { captureDailyMetrics } from "@/server/services/growth";
+import { standupReminders } from "@/server/services/standups";
+import { appBaseUrl } from "@/lib/base-url";
 
 /**
  * Runs scheduled automations once, under a database lease so only one server
@@ -62,6 +66,37 @@ async function periodic(conn: DB, name: string, everyMs: number, run: () => Prom
 async function runPeriodicJobs(conn: DB) {
   await periodic(conn, "audit-purge", 6 * 3_600_000, () => purgeAuditLogs(conn));
   await periodic(conn, "digests", 3_600_000, () => sendDigests(conn));
+  await periodic(conn, "report-emails", 3_600_000, () => sendDueReportEmails(conn, new Date()));
+  await periodic(conn, "platform-metrics", 3_600_000, () => captureDailyMetrics(conn, new Date()));
+  // Stand-up nudges once a day, after 09:00 UTC, to people who haven't checked in yet.
+  // The lease is named per day, so each day's reminders go out exactly once.
+  const now = new Date();
+  if (now.getUTCHours() >= 9) {
+    await periodic(conn, `standup-reminders:${now.toISOString().slice(0, 10)}`, 26 * 3_600_000, () => sendStandupReminders(conn, now));
+  }
+}
+
+async function sendStandupReminders(conn: DB, now: Date) {
+  const rows = await standupReminders(conn, now);
+  const byPerson = new Map<string, { email: string; name: string; standups: string[]; orgId: string }>();
+  for (const r of rows) {
+    const k = `${r.userId}:${r.organizationId}`;
+    const cur = byPerson.get(k) ?? { email: r.email, name: r.name, standups: [], orgId: r.organizationId };
+    if (!cur.standups.includes(r.standupName)) cur.standups.push(r.standupName);
+    byPerson.set(k, cur);
+  }
+  const { organizations } = await import("@/db/schema");
+  const { inArray } = await import("drizzle-orm");
+  const orgIds = [...new Set([...byPerson.values()].map((v) => v.orgId))];
+  const slugs = new Map(orgIds.length ? (await conn.select({ id: organizations.id, slug: organizations.slug }).from(organizations).where(inArray(organizations.id, orgIds))).map((o) => [o.id, o.slug]) : []);
+  for (const p of byPerson.values()) {
+    await sendEmail(conn, {
+      to: p.email,
+      subject: "Your stand-up is waiting",
+      text: `Hi ${p.name.split(" ")[0] || "there"},\n\nYou haven't checked in today for: ${p.standups.join(", ")}.\nIt takes a minute: ${appBaseUrl()}/w/${slugs.get(p.orgId) ?? ""}/standups`,
+    });
+  }
+  return byPerson.size;
 }
 
 const g = globalThis as { __ssSchedulerKick?: number };

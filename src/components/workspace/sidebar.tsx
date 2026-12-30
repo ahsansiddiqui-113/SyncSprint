@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { toast } from "sonner";
-import { Activity, Briefcase, Building2, ChevronsUpDown, CircleHelp, CreditCard, FileText, Goal, Home, Inbox, Link2, Lock, LogOut, Mic, Plug, Plus, Search, Settings, ShieldCheck, Users, UsersRound } from "lucide-react";
+import { Activity, BarChart3, Briefcase, Building2, ChevronDown, ChevronsUpDown, CircleHelp, Clock, Contact, LifeBuoy, MessagesSquare, Receipt, Rocket, Sunrise, CreditCard, FileText, Goal, Home, Inbox, Link2, Lock, LogOut, Mic, Plug, Plus, Search, Settings, ShieldCheck, Users, UsersRound } from "lucide-react";
 import type { OrgRole } from "@/db/schema";
 import { authClient } from "@/lib/auth-client";
 import { cn } from "@/lib/utils";
@@ -53,6 +53,30 @@ export function Sidebar({
     { href: `${base}/activity`, label: "Activity", icon: Activity, active: path.endsWith("/activity") },
   ];
   const admin = isAdminRole(role);
+  // Business modules, grouped and collapsible so the sidebar stays calm.
+  const hub = guest ? [] : [
+    { href: `${base}/desk`, label: "Service desk", icon: LifeBuoy, active: path.includes("/desk") },
+    { href: `${base}/clients`, label: "Clients", icon: Contact, active: path.includes("/clients") },
+    { href: `${base}/timesheets`, label: "Timesheets", icon: Clock, active: path.includes("/timesheets") },
+    ...(admin ? [{ href: `${base}/invoices`, label: "Invoices", icon: Receipt, active: path.includes("/invoices") }] : []),
+    { href: `${base}/releases`, label: "Releases", icon: Rocket, active: path.includes("/releases") },
+    { href: `${base}/standups`, label: "Stand-ups", icon: Sunrise, active: path.includes("/standups") },
+    { href: `${base}/retros`, label: "Retros", icon: MessagesSquare, active: path.includes("/retros") },
+    { href: `${base}/reports`, label: "Reports", icon: BarChart3, active: path.includes("/reports") },
+  ];
+  const [hubOpen, setHubOpen] = useState(true);
+  useEffect(() => {
+    try {
+      if (localStorage.getItem("syncsprint:hub-collapsed") === "1") setHubOpen(false);
+    } catch {}
+  }, []);
+  const toggleHub = () =>
+    setHubOpen((o) => {
+      try {
+        localStorage.setItem("syncsprint:hub-collapsed", o ? "1" : "0");
+      } catch {}
+      return !o;
+    });
   const settings = guest ? [] : [
     { href: `${base}/settings/members`, label: "Members", icon: Users, active: path.endsWith("/settings/members") },
     ...(admin
@@ -132,6 +156,33 @@ export function Sidebar({
           </Link>
         ))}
       </nav>
+
+      {hub.length > 0 && (
+        <nav aria-label="Work hub" className="mt-3 space-y-0.5 px-3">
+          <button
+            onClick={toggleHub}
+            aria-expanded={hubOpen}
+            className="flex w-full cursor-pointer items-center gap-1 px-3 pb-1 text-[13px] font-semibold text-subtle hover:text-foreground"
+          >
+            Work hub
+            <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", !hubOpen && "-rotate-90")} />
+          </button>
+          {(hubOpen || hub.some((i) => i.active)) &&
+            hub.filter((i) => hubOpen || i.active).map((i) => (
+              <Link
+                key={i.href}
+                href={i.href}
+                className={cn(
+                  "flex items-center gap-3 rounded-lg px-3 py-1.5 text-[14.5px] font-medium text-muted transition-colors hover:bg-hover hover:text-foreground",
+                  i.active && "bg-primary-soft text-primary hover:bg-primary-soft hover:text-primary"
+                )}
+              >
+                <i.icon className="h-[17px] w-[17px]" />
+                {i.label}
+              </Link>
+            ))}
+        </nav>
+      )}
 
       <nav aria-label="Workspace settings" className="mt-3 space-y-0.5 px-3">
         {settings.length > 0 && <div className="px-3 pb-1 text-[13px] font-semibold text-subtle">Workspace</div>}
