@@ -3,8 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  Activity, ArrowRight, Briefcase, CreditCard, FileText, FolderKanban, Goal, Home, Inbox, Link2, Lock, Plug, Search, SquareCheckBig, User, Users, UsersRound,
-} from "lucide-react";
+  Activity, ArrowRight, Briefcase, CreditCard, FileText, FolderKanban, Goal, Home, Inbox, Link2, Lock, Plug, Search, SquareCheckBig, User, Users, UsersRound, BarChart3, Clock, Contact, LifeBuoy, MessagesSquare, Receipt, Rocket, Sunrise } from "lucide-react";
 import { searchWorkspaceAction } from "@/actions/growth.actions";
 import { cn } from "@/lib/utils";
 
@@ -55,6 +54,14 @@ export function CommandPalette({ org, projects, admin }: { org: { id: string; sl
     { id: "p-goals", group: "Go to", label: "Goals", icon: Goal, href: `${base}/goals` },
     { id: "p-groups", group: "Go to", label: "Groups", icon: UsersRound, href: `${base}/groups` },
     { id: "p-activity", group: "Go to", label: "Activity", icon: Activity, href: `${base}/activity` },
+    { id: "p-desk", group: "Work hub", label: "Service desk", icon: LifeBuoy, href: `${base}/desk` },
+    { id: "p-clients", group: "Work hub", label: "Clients", icon: Contact, href: `${base}/clients` },
+    { id: "p-timesheets", group: "Work hub", label: "Timesheets", icon: Clock, href: `${base}/timesheets` },
+    ...(admin ? [{ id: "p-invoices", group: "Work hub", label: "Invoices", icon: Receipt, href: `${base}/invoices` }] : []),
+    { id: "p-releases", group: "Work hub", label: "Releases", icon: Rocket, href: `${base}/releases` },
+    { id: "p-standups", group: "Work hub", label: "Stand-ups", icon: Sunrise, href: `${base}/standups` },
+    { id: "p-retros", group: "Work hub", label: "Retros", icon: MessagesSquare, href: `${base}/retros` },
+    { id: "p-reports", group: "Work hub", label: "Reports", icon: BarChart3, href: `${base}/reports` },
     { id: "p-members", group: "Settings", label: "Members", icon: Users, href: `${base}/settings/members` },
     ...(admin ? [
       { id: "p-billing", group: "Settings", label: "Billing & plan", icon: CreditCard, href: `${base}/settings/billing` },

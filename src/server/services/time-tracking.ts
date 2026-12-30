@@ -5,6 +5,7 @@ import { auditLogs, projects, tasks, timeEntries, users } from "@/db/schema";
 import { AppError } from "@/lib/errors";
 import { requireOrgPermission } from "@/lib/rbac";
 import { isAdminRole } from "@/lib/rbac-shared";
+import { assertWeekEditable } from "./invoicing";
 
 /**
  * Time tracking: start/stop timer (one running per person, enforced by a partial
@@ -48,6 +49,8 @@ export async function startTimer(conn: DB, actorId: string, organizationId: stri
   await requireOrgPermission(actorId, organizationId, "member", conn);
   return conn.transaction(async (tx) => {
     const task = await taskInOrg(tx, organizationId, taskId);
+    // Submitted or approved timesheet weeks are locked.
+    await assertWeekEditable(tx, organizationId, actorId, new Date().toISOString().slice(0, 10));
     // A timer running in ANOTHER workspace also blocks (one per person); stop it too.
     const [elsewhere] = await tx.select().from(timeEntries).where(and(eq(timeEntries.userId, actorId), isNull(timeEntries.endedAt))).limit(1);
     let stopped = null;
@@ -99,6 +102,7 @@ export async function addManualEntry(conn: DB, actorId: string, organizationId: 
   await requireOrgPermission(actorId, organizationId, "member", conn);
   return conn.transaction(async (tx) => {
     const task = await taskInOrg(tx, organizationId, input.taskId);
+    await assertWeekEditable(tx, organizationId, actorId, input.date);
     const [entry] = await tx
       .insert(timeEntries)
       .values({
@@ -119,6 +123,8 @@ export async function deleteEntry(conn: DB, actorId: string, organizationId: str
     const [e] = await tx.select().from(timeEntries).where(and(eq(timeEntries.id, entryId), eq(timeEntries.organizationId, organizationId))).limit(1);
     if (!e) throw new AppError("NOT_FOUND", "Time entry not found");
     if (e.userId !== actorId && !isAdminRole(role)) throw new AppError("FORBIDDEN", "You can only delete your own time");
+    if (e.invoiceId) throw new AppError("CONFLICT", "This time is on an invoice. Void the invoice first to change it.");
+    await assertWeekEditable(tx, organizationId, e.userId, e.startedAt.toISOString().slice(0, 10));
     await tx.delete(timeEntries).where(eq(timeEntries.id, entryId));
     const task = await taskInOrg(tx, organizationId, e.taskId);
     return { projectId: task.projectId };

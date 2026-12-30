@@ -6,6 +6,15 @@ import type { DB } from "@/db";
 let db: DB;
 let T: Awaited<ReturnType<typeof makeTenant>>;
 let Other: Awaited<ReturnType<typeof makeTenant>>;
+// Real dates: the server ignores a client "today" far from its own clock.
+const TODAY = new Date().toISOString().slice(0, 10);
+const COMING_FRIDAY = (() => {
+  const d = new Date(`${TODAY}T00:00:00Z`);
+  const diff = (4 - ((d.getUTCDay() + 6) % 7) + 7) % 7 || 7; // "Friday" said on a Friday = next week
+  d.setUTCDate(d.getUTCDate() + diff);
+  return d.toISOString().slice(0, 10);
+})();
+
 const ok = (p: VoicePlan) => {
   if (!p.ok) throw new Error(`expected a plan, got: ${p.message}`);
   return p;
@@ -36,8 +45,8 @@ describe("voice plans: tasks", () => {
     expect(p.steps).toEqual([{ op: "moveTask", input: { organizationId: T.org.id, taskId: T.task.id, targetColumnId: done.id, newPosition: expect.any(Number), expectedVersion: T.task.version } }]);
   });
   it("assigns to me and reschedules in one update", async () => {
-    const p = ok(await planVoiceCommand(db, T.member.id, T.org.id, `assign ENG-${T.task.taskNumber} to me, due friday`, { today: "2026-12-02" }));
-    expect(p.steps).toEqual([{ op: "updateTask", input: { organizationId: T.org.id, taskId: T.task.id, expectedVersion: T.task.version, patch: { assigneeId: T.member.id, dueDate: "2026-12-04" } } }]);
+    const p = ok(await planVoiceCommand(db, T.member.id, T.org.id, `assign ENG-${T.task.taskNumber} to me, due friday`, { today: TODAY }));
+    expect(p.steps).toEqual([{ op: "updateTask", input: { organizationId: T.org.id, taskId: T.task.id, expectedVersion: T.task.version, patch: { assigneeId: T.member.id, dueDate: COMING_FRIDAY } } }]);
   });
   it("understands 'this task' from the open drawer", async () => {
     const p = ok(await planVoiceCommand(db, T.member.id, T.org.id, "comment on this task: looks good", { projectKey: "ENG", taskId: T.task.id }));

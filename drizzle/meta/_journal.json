@@ -85,6 +85,13 @@
       "when": 1795949606839,
       "tag": "0011_support_chat",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798649677225,
+      "tag": "0012_business_modules",
+      "breakpoints": true
     }
   ]
 }

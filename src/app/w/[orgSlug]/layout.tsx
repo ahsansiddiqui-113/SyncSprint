@@ -10,6 +10,7 @@ import { guestProjects } from "@/server/services/guests";
 import { Sidebar } from "@/components/workspace/sidebar";
 import { CommandPalette } from "@/components/workspace/command-palette";
 import { VoiceAssistant } from "@/components/workspace/voice-assistant";
+import { AnnouncementBanner } from "@/components/workspace/announcement-banner";
 import { SupportChat } from "@/components/workspace/support-chat";
 import { Suspense } from "react";
 
@@ -68,6 +69,7 @@ export default async function WorkspaceLayout({
             )}
           </div>
         )}
+        {!guest && <AnnouncementBanner organizationId={org.id} />}
         <div className="relative min-h-0 flex-1 overflow-y-auto">{children}</div>
         {!guest && <CommandPalette org={{ id: org.id, slug: org.slug }} projects={projects.map((p) => ({ key: p.key, name: p.name }))} admin={admin} />}
         {!guest && (
